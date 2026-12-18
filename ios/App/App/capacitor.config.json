@@ -1,0 +1,17 @@
+{
+	"appId": "com.cailan.basket",
+	"appName": "菜篮子",
+	"webDir": "www",
+	"server": {
+		"androidScheme": "https"
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchShowDuration": 800
+		}
+	},
+	"packageClassList": [
+		"FilesystemPlugin",
+		"SharePlugin"
+	]
+}
