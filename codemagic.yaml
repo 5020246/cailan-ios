@@ -19,7 +19,7 @@ workflows:
           npm install --no-audit --no-fund
 
       - name: 同步 Capacitor iOS 工程
-        run: npx cap sync ios
+        script: npx cap sync ios
 
       - name: 安装 CocoaPods 依赖
         script: |
