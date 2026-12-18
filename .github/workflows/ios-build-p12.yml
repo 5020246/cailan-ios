@@ -1,0 +1,173 @@
+name: Build iOS IPA (P12 手动签名)
+
+# 用你提供的 p12 证书 + 描述文件签名编译。
+# 凭证通过 workflow_dispatch inputs 直接传入，无需配置仓库 Secrets。
+
+on:
+  workflow_dispatch:
+    inputs:
+      method:
+        description: '导出方式（须与描述文件类型匹配）'
+        required: true
+        default: 'ad-hoc'
+        type: choice
+        options:
+          - ad-hoc              # 装到已注册设备：需 Ad-hoc 描述文件
+          - app-store-connect   # 上架 / TestFlight：需 App Store 描述文件
+          - development         # 开发调试：需 Development 描述文件
+      p12_b64:
+        description: 'p12 证书的 base64'
+        required: true
+        type: string
+      p12_password:
+        description: 'p12 密码'
+        required: false
+        default: ''
+        type: string
+      profile_b64:
+        description: '描述文件 .mobileprovision 的 base64'
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend deps
+        run: npm install --no-audit --no-fund
+
+      - name: Sync Capacitor iOS
+        run: npx cap sync ios
+
+      - name: Install CocoaPods
+        run: |
+          brew install cocoapods || sudo gem install cocoapods
+          cd ios/App && pod install
+
+      # ---------- 导入证书与描述文件 ----------
+      - name: Import certificate and provisioning profile
+        env:
+          P12_B64: ${{ inputs.p12_b64 }}
+          P12_PASSWORD: ${{ inputs.p12_password }}
+          PROFILE_B64: ${{ inputs.profile_b64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASS="cailan-temp-keychain"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          echo "$P12_B64" | base64 --decode --output "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" \
+            -P "$P12_PASSWORD" -T /usr/bin/codesign -A
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" \
+            $(security list-keychains -d user | tr -d '"')
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+          echo "$PROFILE_B64" | base64 --decode --output "$PROFILE_DIR/cailan.mobileprovision"
+
+          # 从描述文件解析 UUID / 名称 / Team ID
+          security cms -D -i "$PROFILE_DIR/cailan.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$RUNNER_TEMP/profile.plist")
+          TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$RUNNER_TEMP/profile.plist")
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$RUNNER_TEMP/profile.plist" | cut -d. -f2-)
+
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "TEAM_ID=$TEAM_ID" >> "$GITHUB_ENV"
+          echo "BUNDLE_ID_IN_PROFILE=$BUNDLE_ID" >> "$GITHUB_ENV"
+          echo "✅ 证书已导入；描述文件：$PROFILE_NAME (UUID $PROFILE_UUID, Team $TEAM_ID, Bundle $BUNDLE_ID)"
+
+      # ---------- 选签名身份 ----------
+      - name: Resolve signing identity
+        env:
+          METHOD: ${{ inputs.method }}
+        run: |
+          set -euo pipefail
+          if [ "$METHOD" = "development" ]; then
+            echo "SIGN_IDENTITY=Apple Development" >> "$GITHUB_ENV"
+          else
+            echo "SIGN_IDENTITY=Apple Distribution" >> "$GITHUB_ENV"
+          fi
+
+      # ---------- 归档（手动签名） ----------
+      - name: Archive with manual signing
+        run: |
+          set -euo pipefail
+          cd ios/App
+          rm -rf build output
+          mkdir -p output
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/App.xcarchive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID" \
+            archive
+
+      # ---------- 生成导出配置并导出 ----------
+      - name: Export signed IPA
+        env:
+          METHOD: ${{ inputs.method }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, plistlib
+          method = os.environ['METHOD']
+          team = os.environ['TEAM_ID']
+          profile = os.environ['PROFILE_NAME']
+          data = {
+              'method': method,
+              'teamID': team,
+              'signingStyle': 'manual',
+              'destination': 'export',
+              'uploadSymbols': True,
+              'provisioningProfiles': {
+                  'com.cailan.basket': profile
+              }
+          }
+          with open('ExportOptions.plist', 'wb') as f:
+              plistlib.dump(data, f)
+          print('ExportOptions:', data)
+          PY
+          xcodebuild -exportArchive \
+            -archivePath ios/App/build/App.xcarchive \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath ios/App/output
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          IPA=$(find ios/App/output -name '*.ipa' -type f | head -1)
+          if [ -z "$IPA" ]; then
+            echo "❌ 没有生成 IPA"
+            exit 1
+          fi
+          echo "✅ 生成成功：$IPA"
+          ls -lh "$IPA"
+          unzip -l "$IPA" | grep -E 'embedded.mobileprovision|Info.plist' | head -5
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 菜篮子-iPA-${{ inputs.method }}
+          path: ios/App/output/*.ipa
+          if-no-files-found: error
