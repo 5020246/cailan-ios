@@ -1,0 +1,24 @@
+{
+  "name": "cailan-app",
+  "version": "1.0.0",
+  "description": "菜篮子 - 买菜登记与金额统计 App",
+  "private": true,
+  "scripts": {
+    "sync": "cap sync",
+    "add:android": "cap add android",
+    "add:ios": "cap add ios",
+    "build:apk": "bash signing/android/build-apk.sh",
+    "build:debug": "bash signing/android/build-debug.sh"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "@capacitor/filesystem": "^6.0.2",
+    "@capacitor/ios": "^6.2.0",
+    "@capacitor/share": "^6.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.0",
+    "esbuild": "^0.28.2"
+  }
+}
