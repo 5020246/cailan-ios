@@ -24,6 +24,7 @@ workflows:
       - name: 安装 CocoaPods 依赖
         script: |
           cd ios/App
+          rm -rf Pods Podfile.lock
           pod install --repo-update
 
       - name: 编译未签名 App
@@ -35,6 +36,7 @@ workflows:
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
+            IPHONEOS_DEPLOYMENT_TARGET=16.0 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
