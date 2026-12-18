@@ -1,0 +1,54 @@
+# 菜篮子 APP · Codemagic 未签名 IPA 构建配置
+# 用户只需在 Codemagic 网页连接 GitHub 仓库，选此 workflow 构建即可。
+# 产出未签名 IPA，签名由用户自己完成。
+
+workflows:
+  ios-unsigned-ipa:
+    name: 菜篮子 - 未签名 IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        BUNDLE_ID: com.cailan.basket
+      xcode: latest
+      cocoapods: default
+
+    scripts:
+      - name: 安装前端依赖
+        script: |
+          npm install --no-audit --no-fund
+
+      - name: 同步 Capacitor iOS 工程
+        run: npx cap sync ios
+
+      - name: 安装 CocoaPods 依赖
+        script: |
+          cd ios/App
+          pod install --repo-update
+
+      - name: 编译未签名 App
+        script: |
+          cd ios/App
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: 打包成未签名 IPA
+        script: |
+          APP=$(find ios/App/build/DerivedData -name 'App.app' -type d | head -1)
+          if [ -z "$APP" ]; then echo "找不到 App.app"; exit 1; fi
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r cailan-unsigned.ipa Payload
+          ls -lh cailan-unsigned.ipa
+          echo "✅ 未签名 IPA 打包完成"
+
+    artifacts:
+      - cailan-unsigned.ipa
