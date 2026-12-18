@@ -1,8 +1,0 @@
-name: DIAG macos-15
-on:
-  workflow_dispatch:
-jobs:
-  probe:
-    runs-on: macos-15
-    steps:
-      - run: echo "macos works"
