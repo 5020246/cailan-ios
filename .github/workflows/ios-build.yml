@@ -1,0 +1,165 @@
+name: Build iOS IPA (API Key 自动签名)
+
+# 云端 Mac 编译 + App Store Connect API 密钥自动签名。
+# 签名凭证可通过 workflow_dispatch 的 inputs 传入（AI 代编译模式），
+# 也可通过仓库 Secrets 配置（自己运行模式）。两者选其一即可。
+
+on:
+  workflow_dispatch:
+    inputs:
+      method:
+        description: '导出方式'
+        required: true
+        default: 'app-store-connect'
+        type: choice
+        options:
+          - app-store-connect   # 上架 / TestFlight：导出可上传的 IPA
+          - ad-hoc              # 装到指定 iPhone：需设备 UDID 已注册
+          - development         # 开发调试包
+      p8_b64:
+        description: 'App Store Connect .p8 私钥的 base64（AI 代编译模式填写）'
+        required: false
+        type: string
+      key_id:
+        description: 'API Key ID'
+        required: false
+        type: string
+      issuer_id:
+        description: 'API Issuer ID'
+        required: false
+        type: string
+      team_id:
+        description: 'Apple Team ID（10 位）'
+        required: false
+        type: string
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install frontend deps
+        run: npm install --no-audit --no-fund
+
+      - name: Sync Capacitor iOS
+        run: npx cap sync ios
+
+      - name: Install CocoaPods
+        run: |
+          brew install cocoapods || sudo gem install cocoapods
+          cd ios/App && pod install
+
+      # ---------- 写入 App Store Connect API 私钥 ----------
+      - name: Write App Store Connect API key
+        env:
+          P8_B64: ${{ inputs.p8_b64 || secrets.ASC_API_KEY_P8_BASE64 }}
+          KEY_ID: ${{ inputs.key_id || secrets.ASC_KEY_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$P8_B64" ] || [ -z "$KEY_ID" ]; then
+            echo "❌ 缺少 .p8 私钥或 Key ID（inputs 与 Secrets 都为空）"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          echo "$P8_B64" | base64 --decode --output "$RUNNER_TEMP/private_keys/AuthKey_${KEY_ID}.p8"
+          chmod 600 "$RUNNER_TEMP/private_keys/AuthKey_${KEY_ID}.p8"
+          echo "AUTH_KEY_PATH=$RUNNER_TEMP/private_keys/AuthKey_${KEY_ID}.p8" >> "$GITHUB_ENV"
+          echo "✅ API 私钥已写入"
+
+      # ---------- 动态生成 ExportOptions，避免 Xcode 版本差异 ----------
+      - name: Generate ExportOptions.plist
+        env:
+          METHOD: ${{ inputs.method }}
+          TEAM_ID: ${{ inputs.team_id || secrets.TEAM_ID }}
+          KEY_ID: ${{ inputs.key_id || secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ inputs.issuer_id || secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TEAM_ID" ] || [ -z "$ISSUER_ID" ]; then
+            echo "❌ 缺少 TEAM_ID 或 ISSUER_ID（inputs 与 Secrets 都为空）"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, plistlib
+          method = os.environ['METHOD']
+          team = os.environ['TEAM_ID']
+          data = {
+              'method': method,
+              'teamID': team,
+              'signingStyle': 'automatic',
+              'destination': 'export',
+              'uploadSymbols': True,
+          }
+          with open('ExportOptions.plist', 'wb') as f:
+              plistlib.dump(data, f)
+          print('ExportOptions:', data)
+          PY
+
+      # ---------- 归档（自动签名） ----------
+      - name: Archive with automatic signing
+        env:
+          TEAM_ID: ${{ inputs.team_id || secrets.TEAM_ID }}
+          KEY_ID: ${{ inputs.key_id || secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ inputs.issuer_id || secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          cd ios/App
+          rm -rf build output
+          mkdir -p output
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/App.xcarchive \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            -allowProvisioningUpdates \
+            -allowProvisioningDeviceRegistration \
+            -authenticationKeyPath "$AUTH_KEY_PATH" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID" \
+            archive
+
+      # ---------- 导出 IPA ----------
+      - name: Export signed IPA
+        env:
+          KEY_ID: ${{ inputs.key_id || secrets.ASC_KEY_ID }}
+          ISSUER_ID: ${{ inputs.issuer_id || secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          xcodebuild -exportArchive \
+            -archivePath ios/App/build/App.xcarchive \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath ios/App/output \
+            -allowProvisioningUpdates \
+            -allowProvisioningDeviceRegistration \
+            -authenticationKeyPath "$AUTH_KEY_PATH" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID"
+
+      - name: Verify IPA
+        run: |
+          set -euo pipefail
+          IPA=$(find ios/App/output -name '*.ipa' -type f | head -1)
+          if [ -z "$IPA" ]; then
+            echo "❌ 没有生成 IPA"
+            exit 1
+          fi
+          echo "✅ 生成成功：$IPA"
+          ls -lh "$IPA"
+          unzip -l "$IPA" | grep -E 'embedded.mobileprovision|Info.plist' | head -5
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 菜篮子-iPA-${{ inputs.method }}
+          path: ios/App/output/*.ipa
+          if-no-files-found: error
