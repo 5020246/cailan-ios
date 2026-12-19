@@ -769,10 +769,19 @@ function pageMe(page) {
 
   <div class="section-title">关于</div>
   <section class="card">
-    <div class="hint" style="margin:0;line-height:1.7">
-      菜篮子 v1.0.0 · 本地离线版<br>
-      数据保存在本机，不上传服务器；每个账号的数据互相独立。<br>
-      忘记密码可用注册时设置的密保问题找回。
+    <div class="about-block">
+      <div class="about-name">🥬 菜篮子</div>
+      <div class="about-ver">v1.0.0 · 本地离线版</div>
+      <div class="about-line"><span>开发者</span><span>孔维月</span></div>
+      <div class="about-line"><span>开发时间</span><span>2026年12月20日</span></div>
+    </div>
+    <div class="about-desc">数据保存在本机，不上传服务器；每个账号的数据互相独立。忘记密码可用注册时设置的密保问题找回。</div>
+    <div class="about-terms">
+      <div class="about-terms-title">使用声明</div>
+      <ol>
+        <li>禁止未经授权，对本软件进行任何形式的修改、复制、传播或发行；</li>
+        <li>您在使用本软件时需遵守国家法律法规和相关规定，不得利用本软件从事任何非法、违法或损害他人利益行为，您应对您在本软件上的行为负责，并承担由此产生的所有法律责任。</li>
+      </ol>
     </div>
   </section>`;
 
